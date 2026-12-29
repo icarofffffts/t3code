@@ -81,7 +81,13 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
-import { ChevronDownIcon, ListFilterIcon, PlusIcon, XIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ListFilterIcon,
+  MessageSquareDashedIcon,
+  PlusIcon,
+  XIcon,
+} from "lucide-react";
 import {
   memo,
   useEffect,
@@ -144,6 +150,7 @@ import {
   useThreadActions,
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { useScratchProject } from "../hooks/useScratchProject";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
@@ -3788,6 +3795,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     : null;
 
   const viewed = newThreadContext.activeThread ?? newThreadContext.activeDraftThread;
+  const { scratchEnvironmentId, startScratchThread } = useScratchProject();
+  const scratchTargetEnvironmentId = scratchEnvironmentId(
+    viewed?.environmentId ?? primaryEnvironmentId,
+  );
+  const handleNewScratchThreadClick = () => {
+    if (scratchTargetEnvironmentId === null) return;
+    if (isMobile) setOpenMobile(false);
+    void startScratchThread(scratchTargetEnvironmentId);
+  };
   const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
   const canReuseCurrentProject = shouldCreateNewThreadInCurrentProject(
     hasEnvironmentFilter,
@@ -3795,6 +3811,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectGroups.length,
   );
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
+    if (projects.length === 0 && scratchTargetEnvironmentId !== null) {
+      handleNewScratchThreadClick();
+      return;
+    }
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
       scopedProjectGroups:
@@ -3831,6 +3851,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     shortcutLabelForCommand(keybindings, "chat.new") ??
     (canReuseCurrentProject ? shortcutLabelForCommand(keybindings, "chat.newLocal") : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
+  const newScratchThreadShortcutLabel = shortcutLabelForCommand(
+    keybindings,
+    "chat.newWithoutProject",
+  );
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
@@ -3883,10 +3907,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 />
               }
               onNewThread={handleNewThreadClick}
-              newThreadDisabled={projects.length === 0}
+              newThreadDisabled={projects.length === 0 && scratchTargetEnvironmentId === null}
               newThreadShortcutLabel={newThreadShortcutLabel}
               newThreadInProjectShortcutLabel={newThreadInProjectShortcutLabel}
               showNewThreadInProjectHint={!canReuseCurrentProject}
+              onNewScratchThread={
+                scratchTargetEnvironmentId !== null ? handleNewScratchThreadClick : undefined
+              }
+              newScratchThreadShortcutLabel={newScratchThreadShortcutLabel}
               searchInputRef={threadSearchInputRef}
               searchQuery={threadSearchQuery}
               onSearchQueryChange={changeThreadSearch}
@@ -4022,6 +4050,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     <PlusIcon className="-mx-0.5 size-3" />
                     <T>Add project</T>
                   </button>
+                  {scratchTargetEnvironmentId !== null ? (
+                    <button
+                      type="button"
+                      onClick={handleNewScratchThreadClick}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                    >
+                      <MessageSquareDashedIcon className="-mx-0.5 size-3" />
+                      <T>Start without a project</T>
+                    </button>
+                  ) : null}
                 </>
               ) : scopedProjectGroups.length > 0 ? (
                 <>

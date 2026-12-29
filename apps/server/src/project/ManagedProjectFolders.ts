@@ -1,9 +1,13 @@
+import * as NodeOS from "node:os";
+
 import { CommandId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { GitCommandError, type GitManagerServiceError } from "@t3tools/contracts/git";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import { VcsProcessSpawnError } from "@t3tools/contracts/vcs";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { foldLatinDiacritics, newProjectFolderName } from "@t3tools/shared/path";
 import * as Cause from "effect/Cause";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -280,20 +284,127 @@ const make = Effect.gen(function* () {
     }
   });
 
-  // Scratch inside a checkout would inherit its git status and checkpoints; require a data dir outside work trees.
+  const platform = yield* HostProcess.Platform;
+  const explicitScratchRoot = yield* Config.String("T3CODE_SCRATCH_ROOT").pipe(
+    Config.option,
+    Effect.orElseSucceed(() => Option.none<string>()),
+  );
+  const publicDirEnv = yield* Config.String("PUBLIC").pipe(
+    Config.option,
+    Effect.orElseSucceed(() => Option.none<string>()),
+  );
+
+  const safeUserSlug = () => {
+    try {
+      const raw = NodeOS.userInfo().username || "user";
+      const slug = raw
+        .toLowerCase()
+        .replaceAll(/[^a-z0-9._-]+/g, "-")
+        .replaceAll(/^-+|-+$/g, "");
+      return slug.length > 0 ? slug : "user";
+    } catch {
+      return "user";
+    }
+  };
+
+  const fallbackScratchCandidates = (): ReadonlyArray<string> => {
+    const candidates: string[] = [];
+    const seen = new Set<string>();
+    const add = (candidate: string | undefined) => {
+      if (!candidate) return;
+      const resolved = path.resolve(candidate);
+      if (seen.has(resolved)) return;
+      seen.add(resolved);
+      candidates.push(resolved);
+    };
+    if (Option.isSome(explicitScratchRoot) && explicitScratchRoot.value.trim().length > 0) {
+      add(explicitScratchRoot.value.trim());
+    }
+    const slug = safeUserSlug();
+    if (platform === "win32") {
+      const publicBase =
+        Option.isSome(publicDirEnv) && publicDirEnv.value.trim().length > 0
+          ? publicDirEnv.value.trim()
+          : "C:\\Users\\Public";
+      add(path.join(publicBase, "t3code-scratch", slug));
+    }
+    add(path.join(NodeOS.tmpdir(), "t3code-scratch", slug));
+    return candidates;
+  };
+
+  const findExistingAncestor = Effect.fnUntraced(function* (targetPath: string) {
+    let cursor = path.resolve(targetPath);
+    for (let depth = 0; depth < 16; depth += 1) {
+      const exists = yield* fileSystem.stat(cursor).pipe(
+        Effect.map((stat) => stat.type === "Directory"),
+        Effect.orElseSucceed(() => false),
+      );
+      if (exists) return cursor;
+      const parent = path.dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+    return null;
+  });
+
+  const probeFallbackScratchRoot = Effect.fnUntraced(function* () {
+    for (const candidate of fallbackScratchCandidates()) {
+      const ancestor = yield* findExistingAncestor(candidate);
+      if (ancestor === null) continue;
+      const repoRoot = yield* gitWorkflow.repositoryRoot(ancestor).pipe(
+        Effect.catchIf(isGitMissing, () => Effect.succeed(null)),
+        Effect.orElseSucceed(() => ancestor),
+      );
+      if (repoRoot === null) {
+        return Option.some(candidate);
+      }
+    }
+    return Option.none<string>();
+  });
+
+  type ScratchProbeResult = {
+    readonly root: string;
+    readonly isFallback: boolean;
+  };
+
+  // Scratch inside a checkout would inherit its git status and checkpoints; require a folder outside work trees.
+  // If config.baseDir itself sits inside an ancestor Git repository (for example, ~/.git), fall back to an
+  // isolated OS-level scratch root outside any Git work tree so threads without a project stay available.
   const [probe, invalidate] = yield* Effect.cachedInvalidateWithTTL(
     gitWorkflow.repositoryRoot(config.baseDir).pipe(
       Effect.catchIf(isGitMissing, () => Effect.succeed(null)),
       Effect.flatMap(
-        (repositoryRoot): Effect.Effect<Result.Result<string, ScratchUnavailableError>> => {
+        (
+          repositoryRoot,
+        ): Effect.Effect<Result.Result<ScratchProbeResult, ScratchUnavailableError>> => {
           if (repositoryRoot === null) {
-            return Effect.succeed(Result.succeed(scratchFolderRoot(config.baseDir, path)));
+            return Effect.succeed(
+              Result.succeed({
+                root: scratchFolderRoot(config.baseDir, path),
+                isFallback: false,
+              }),
+            );
           }
-          const unavailable = new ScratchUnavailableError({
-            baseDir: config.baseDir,
-            repositoryRoot,
-          });
-          return Effect.logWarning(unavailable.message).pipe(Effect.as(Result.fail(unavailable)));
+          return probeFallbackScratchRoot().pipe(
+            Effect.flatMap(
+              (
+                fallback,
+              ): Effect.Effect<Result.Result<ScratchProbeResult, ScratchUnavailableError>> => {
+                if (Option.isSome(fallback)) {
+                  return Effect.logInfo(
+                    `T3 home ${config.baseDir} is inside Git repository ${repositoryRoot}; using isolated scratch folder ${fallback.value}.`,
+                  ).pipe(Effect.as(Result.succeed({ root: fallback.value, isFallback: true })));
+                }
+                const unavailable = new ScratchUnavailableError({
+                  baseDir: config.baseDir,
+                  repositoryRoot,
+                });
+                return Effect.logWarning(unavailable.message).pipe(
+                  Effect.as(Result.fail(unavailable)),
+                );
+              },
+            ),
+          );
         },
       ),
     ),
@@ -320,9 +431,9 @@ const make = Effect.gen(function* () {
       ),
       Effect.orElseSucceed(() => root),
     );
-  const rootFromProbe = (probed: Result.Result<string, ScratchUnavailableError>) =>
+  const rootFromProbe = (probed: Result.Result<ScratchProbeResult, ScratchUnavailableError>) =>
     Result.isSuccess(probed)
-      ? scratchProjectRoot(probed.success).pipe(Effect.asSome)
+      ? scratchProjectRoot(probed.success.root).pipe(Effect.asSome)
       : Effect.succeedNone;
   const scratchRoot = scratchProbe.pipe(Effect.flatMap(rootFromProbe));
   const settledScratchRoot = probe.pipe(
@@ -367,7 +478,8 @@ const make = Effect.gen(function* () {
       if (!Option.exists(receipt, ({ status }) => status === "accepted")) return true;
       const missing = yield* isMissing(previousRoot);
       if (!missing && !(yield* isOldNameOf(previousRoot, root))) return true;
-      if (Result.isFailure(yield* scratchProbe)) return false;
+      const probed = yield* scratchProbe;
+      if (Result.isFailure(probed) || probed.success.isFallback) return false;
       yield* makeScratchFolder(root);
       yield* projects.update({
         commandId: CommandId.make(`scratch-project-relocate:${yield* random.uuidV4()}`),
@@ -412,9 +524,10 @@ const make = Effect.gen(function* () {
 
   const ensureScratchProject: ManagedProjectFolders["Service"]["ensureScratchProject"] = Effect.gen(
     function* () {
-      const probedRoot = yield* scratchProbe.pipe(Effect.flatMap(Effect.fromResult));
+      const probed = yield* scratchProbe.pipe(Effect.flatMap(Effect.fromResult));
+      const probedRoot = probed.root;
       yield* makeScratchFolder(probedRoot);
-      if (!(yield* relocateOnce)) {
+      if (!probed.isFallback && !(yield* relocateOnce)) {
         return yield* new ScratchProjectError({
           workspaceRoot: probedRoot,
           cause: "The existing No project could not be moved to this folder.",

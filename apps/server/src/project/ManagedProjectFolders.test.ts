@@ -5,6 +5,7 @@ import { CommandId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/base
 import { VcsProcessSpawnError, VcsProcessTimeoutError } from "@t3tools/contracts/vcs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -688,4 +689,38 @@ it.effect("preserves an owned named project folder when interrupted after commit
       },
     );
   }),
+);
+
+it.effect("falls back to an isolated scratch root when baseDir sits inside a Git repository", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const sandbox = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-scratch-fallback-" });
+    const repoDir = path.join(sandbox, "home-with-git");
+    const nestedBaseDir = path.join(repoDir, ".t3", "userdata");
+    const isolatedFallback = path.join(sandbox, "isolated-scratch");
+    yield* fileSystem.makeDirectory(nestedBaseDir, { recursive: true });
+    yield* git(repoDir, ["init"]);
+
+    yield* Effect.gen(function* () {
+      const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const projects = yield* ProjectService.ProjectService;
+      const root = Option.getOrThrow(yield* folders.scratchRoot);
+      assert.equal(root, isolatedFallback);
+      const { projectId } = yield* folders.ensureScratchProject;
+      const project = Option.getOrThrow(yield* projects.getById(projectId));
+      assert.equal(project.workspaceRoot, isolatedFallback);
+      assert.isTrue(yield* fileSystem.exists(isolatedFallback));
+    }).pipe(
+      Effect.provide(
+        layer(nestedBaseDir).pipe(
+          Layer.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({ env: { T3CODE_SCRATCH_ROOT: isolatedFallback } }),
+            ),
+          ),
+        ),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
