@@ -103,17 +103,18 @@ jobs:
 
       - name: Cache resource monitor
         id: resource_monitor_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@v4
         with:
           path: native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe
           key: fork-resource-monitor-win-x64-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
 
-      - name: Setup Rust
+      - name: Build resource monitor
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff82cc2c8 # master
-        with:
-          toolchain: stable
-          targets: x86_64-pc-windows-msvc
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add x86_64-pc-windows-msvc
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-pc-windows-msvc
 
       - name: Setup Vite+ and workspace dependencies
         uses: ./.github/actions/setup-ci-deps
@@ -125,6 +126,7 @@ jobs:
         shell: bash
         env:
           BUILD_VERSION: ${{ needs.sync.outputs.version }}
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
         run: |
           set -euo pipefail
           node scripts/build-desktop-artifact.ts \
