@@ -410,6 +410,23 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "device",
   ),
   device_close: tool(["Close", "Closing", "Closed", "a device"], "device", "device"),
+  computer_windows: tool(["Manage", "Managing", "Managed", "desktop windows"], "device", "device"),
+  computer_tree: tool(
+    ["Inspect", "Inspecting", "Inspected", "the Windows UI tree"],
+    "device",
+    "device",
+  ),
+  computer_screenshot: tool(
+    ["Capture", "Capturing", "Captured", "a desktop screenshot"],
+    "device",
+    "device",
+  ),
+  computer_act: tool(["Act", "Acting", "Acted", "on the Windows desktop"], "device", "device"),
+  computer_safety: tool(
+    ["Manage", "Managing", "Managed", "Computer Use safety"],
+    "device",
+    "device",
+  ),
   run_scheduled_task_now: tool(
     ["Run", "Running", "Requested a run of", "a scheduled task"],
     "schedule-run",

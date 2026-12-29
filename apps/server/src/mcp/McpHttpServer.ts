@@ -50,6 +50,7 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as ComputerUseService from "../computer/ComputerUseService.ts";
 import * as ExternalBrowserCdp from "../preview/ExternalBrowserCdp.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
@@ -141,6 +142,12 @@ import {
   DeviceScreenshotToolkit,
   DeviceStandardToolkit,
 } from "./toolkits/device/tools.ts";
+import * as ComputerUseHandlers from "./toolkits/computerUse/handlers.ts";
+import {
+  ComputerScreenshotTool,
+  ComputerUseScreenshotToolkit,
+  ComputerUseStandardToolkit,
+} from "./toolkits/computerUse/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
@@ -1278,6 +1285,111 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
   });
 });
 
+const registerComputerScreenshot = Effect.fn("McpHttpServer.registerComputerScreenshot")(
+  function* () {
+    const server = yield* McpServer.McpServer;
+    const computerUse = yield* ComputerUseService.ComputerUseService;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const saveServices = yield* Effect.context<
+      ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
+    >();
+    const built = yield* decodeAsAdvertised(ComputerUseScreenshotToolkit);
+    const tool = ComputerScreenshotTool;
+    yield* server.addTool({
+      tool: new McpSchema.Tool({
+        name: tool.name,
+        description: Tool.getDescription(tool),
+        inputSchema: advertisedJsonSchema(tool),
+        annotations: {
+          ...Context.getOption(tool.annotations, Tool.Title).pipe(
+            Option.map((title) => ({ title })),
+            Option.getOrUndefined,
+          ),
+          readOnlyHint: Context.get(tool.annotations, Tool.Readonly),
+          destructiveHint: Context.get(tool.annotations, Tool.Destructive),
+          idempotentHint: Context.get(tool.annotations, Tool.Idempotent),
+          openWorldHint: Context.get(tool.annotations, Tool.OpenWorld),
+        },
+      }),
+      annotations: tool.annotations,
+      handle: (payload) =>
+        Effect.withFiber((fiber) => {
+          const invocation = Context.getUnsafe(
+            fiber.context,
+            McpInvocationContext.McpInvocationContext,
+          );
+          return built.handle("computer_screenshot", payload).pipe(
+            Stream.unwrap,
+            Stream.run(Sink.last()),
+            Effect.flatMap(Effect.fromOption),
+            Effect.provideService(ComputerUseService.ComputerUseService, computerUse),
+            Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+            Effect.flatMap(({ encodedResult }) =>
+              Effect.gen(function* () {
+                const capture = encodedResult as {
+                  readonly activeWindow?: { readonly processName: string };
+                  readonly screenshot: {
+                    readonly mimeType: "image/png";
+                    readonly data?: string;
+                    readonly width: number;
+                    readonly height: number;
+                  };
+                  readonly [key: string]: unknown;
+                };
+                const { screenshot, ...rest } = capture;
+                const includeImage = payload?.includeImage !== false;
+                const png = screenshot.data
+                  ? new Uint8Array(Buffer.from(screenshot.data, "base64"))
+                  : undefined;
+                const screenshotPath =
+                  payload?.save === true && png
+                    ? yield* saveScreenshot(
+                        `https://desktop.${capture.activeWindow?.processName ?? "windows"}.local/`,
+                        png,
+                      )
+                    : undefined;
+                const metadata = {
+                  ...rest,
+                  screenshot: {
+                    mimeType: screenshot.mimeType,
+                    width: screenshot.width,
+                    height: screenshot.height,
+                  },
+                  ...(screenshotPath === undefined ? {} : { screenshotPath }),
+                };
+                return new McpSchema.CallToolResult({
+                  isError: false,
+                  structuredContent: metadata,
+                  content: [
+                    { type: "text", text: encodeJsonText(metadata) },
+                    ...(includeImage && png
+                      ? [{ type: "image" as const, data: png, mimeType: screenshot.mimeType }]
+                      : []),
+                  ],
+                });
+              }),
+            ),
+            Effect.provide(saveServices),
+            Effect.matchCauseEffect({
+              onFailure: imageToolFailure(tool.name, "screenshot", (error) =>
+                isOrchestratorMcpFailure(error) || AiError.isAiError(error)
+                  ? error.message
+                  : typeof error === "object" &&
+                      error !== null &&
+                      "message" in error &&
+                      typeof error.message === "string"
+                    ? error.message
+                    : "Desktop screenshot failed.",
+              ),
+              onSuccess: Effect.succeed,
+            }),
+          );
+        }),
+    });
+  },
+);
+
 const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreenshot")(function* () {
   const devices = yield* DeviceService.DeviceService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -1944,6 +2056,21 @@ export const layerDeviceToolkit = Layer.mergeAll(
   layerDeviceScreenshotRegistration,
 );
 
+const layerComputerUseStandardToolkitRegistration = servedToolkitRegistration(
+  ComputerUseStandardToolkit,
+  ComputerUseHandlers.layerStandard,
+);
+
+const layerComputerUseScreenshotRegistration = imageToolRegistration(
+  registerComputerScreenshot(),
+  ComputerUseHandlers.layerScreenshot,
+);
+
+export const layerComputerUseToolkit = Layer.mergeAll(
+  layerComputerUseStandardToolkitRegistration,
+  layerComputerUseScreenshotRegistration,
+);
+
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`
  * around `callTool` as the auth middleware does for each /mcp request.
@@ -1991,6 +2118,7 @@ export const layerTools = Layer.mergeAll(
   layerPullRequestsToolkit,
   layerIssuesToolkit,
   layerDeviceToolkit,
+  layerComputerUseToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
 );
