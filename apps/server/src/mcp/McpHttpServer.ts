@@ -149,6 +149,8 @@ import {
   ComputerUseStandardToolkit,
 } from "./toolkits/computerUse/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
+import * as ArtifactHandlers from "./toolkits/artifacts/handlers.ts";
+import { ArtifactToolkit } from "./toolkits/artifacts/tools.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
@@ -2071,6 +2073,11 @@ export const layerComputerUseToolkit = Layer.mergeAll(
   layerComputerUseScreenshotRegistration,
 );
 
+export const layerArtifactToolkit = servedToolkitRegistration(
+  ArtifactToolkit,
+  ArtifactHandlers.layer,
+);
+
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`
  * around `callTool` as the auth middleware does for each /mcp request.
@@ -2119,6 +2126,7 @@ export const layerTools = Layer.mergeAll(
   layerIssuesToolkit,
   layerDeviceToolkit,
   layerComputerUseToolkit,
+  layerArtifactToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
 );

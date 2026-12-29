@@ -26,6 +26,7 @@ import * as CloudManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ComputerUseService from "../computer/ComputerUseService.ts";
+import * as ArtifactService from "../artifacts/ArtifactService.ts";
 import * as ExternalBrowserCdp from "../preview/ExternalBrowserCdp.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
@@ -315,6 +316,7 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(ExternalBrowserCdp.layer),
   Layer.provide(ComputerUseService.layer),
+  Layer.provide(ArtifactService.layer),
   Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(layerPeersAndHandoff),
 );

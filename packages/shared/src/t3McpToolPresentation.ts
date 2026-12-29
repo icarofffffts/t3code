@@ -427,6 +427,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "device",
     "device",
   ),
+  artifact_create: tool(["Publish", "Publishing", "Published", "an artifact"], "html-render"),
+  artifact_list: tool(["List", "Listing", "Listed", "artifacts"], "html-preview"),
+  artifact_get: tool(["Read", "Reading", "Read", "an artifact"], "html-preview"),
+  artifact_delete: tool(["Delete", "Deleting", "Deleted", "an artifact"], "html-render"),
   run_scheduled_task_now: tool(
     ["Run", "Running", "Requested a run of", "a scheduled task"],
     "schedule-run",
