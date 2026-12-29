@@ -1,0 +1,161 @@
+name: Fork Sync & Windows Release
+
+on:
+  schedule:
+    # Sync with pingdotgg/t3code daily at 06:00 UTC and publish a new fork release when upstream changes.
+    - cron: "0 6 * * *"
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: "Build and publish a Windows release even if already up to date with upstream"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: fork-sync-and-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: github.repository != 'pingdotgg/t3code'
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.sync.outputs.should_release }}
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.sync.outputs.sha }}
+      synced_commits: ${{ steps.sync.outputs.synced_commits }}
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Sync with upstream pingdotgg/t3code
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/pingdotgg/t3code.git || git remote set-url upstream https://github.com/pingdotgg/t3code.git
+          git fetch --no-tags upstream main
+
+          BEHIND=$(git rev-list --count HEAD..upstream/main)
+          echo "synced_commits=$BEHIND" >> "$GITHUB_OUTPUT"
+
+          if [ "$BEHIND" -gt 0 ]; then
+            echo "Merging $BEHIND new commit(s) from upstream/main..."
+            if ! git merge --no-edit upstream/main; then
+              echo "::warning::Merge conflict with upstream/main. Resolve locally and push."
+              git merge --abort || true
+              exit 1
+            fi
+            git push origin main
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.force_release }}" = "true" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Already up to date with upstream/main; skipping build."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Compute Nightly version
+        id: version
+        shell: bash
+        run: |
+          BASE_VERSION=$(node -p "require('./apps/desktop/package.json').version")
+          DATE_STAMP=$(date -u +%Y%m%d)
+          echo "version=${BASE_VERSION}-nightly.${DATE_STAMP}.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+  release-windows:
+    needs: sync
+    if: needs.sync.outputs.should_release == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: Sparse checkout (excluding .repos)
+        shell: bash
+        env:
+          CHECKOUT_REF: ${{ needs.sync.outputs.sha }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "$CHECKOUT_REF"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c core.longpaths=true -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - name: Cache resource monitor
+        id: resource_monitor_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe
+          key: fork-resource-monitor-win-x64-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+
+      - name: Setup Rust
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff82cc2c8 # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup Vite+ and workspace dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+          save-pnpm-store: false
+
+      - name: Build Windows x64 NSIS installer
+        shell: bash
+        env:
+          BUILD_VERSION: ${{ needs.sync.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/build-desktop-artifact.ts \
+            --platform win \
+            --target nsis \
+            --arch x64 \
+            --build-version "$BUILD_VERSION" \
+            --output-dir release \
+            --verbose
+
+      - name: Publish GitHub Release for auto-updater
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_VERSION: ${{ needs.sync.outputs.version }}
+          SYNCED_COMMITS: ${{ needs.sync.outputs.synced_commits }}
+        run: |
+          set -euo pipefail
+          TAG="v${BUILD_VERSION}"
+          ASSETS=()
+          for f in release/T3-Code-*-x64.exe release/*.blockmap release/nightly.yml; do
+            if [ -f "$f" ]; then
+              ASSETS+=("$f")
+            fi
+          done
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "::error::No release assets found in release/."
+            ls -la release/ || true
+            exit 1
+          fi
+          gh release create "$TAG" "${ASSETS[@]}" \
+            --prerelease \
+            --title "T3 Code Fork ${TAG}" \
+            --notes "Automated fork build synced with pingdotgg/t3code (${SYNCED_COMMITS} new upstream commit(s)). Includes External Logged-In CDP Browser, Windows Computer Use, and Universal Artifacts."
