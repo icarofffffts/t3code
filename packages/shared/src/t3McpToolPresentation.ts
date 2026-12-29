@@ -363,6 +363,41 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "browser",
     "browser",
   ),
+  preview_act_batch: tool(
+    ["Run", "Running", "Ran", "batched actions in the preview browser"],
+    "browser",
+    "browser",
+  ),
+  browser_external_discover: tool(
+    ["Discover", "Discovering", "Discovered", "logged-in browsers"],
+    "browser",
+    "browser",
+  ),
+  browser_external_launch: tool(
+    ["Launch", "Launching", "Launched", "a logged-in browser profile"],
+    "browser",
+    "browser",
+  ),
+  browser_external_tabs: tool(
+    ["Manage", "Managing", "Managed", "logged-in browser tabs"],
+    "browser",
+    "browser",
+  ),
+  browser_external_snapshot: tool(
+    ["Inspect", "Inspecting", "Inspected", "a logged-in browser tab"],
+    "browser",
+    "browser",
+  ),
+  browser_external_act: tool(
+    ["Act", "Acting", "Acted", "in a logged-in browser tab"],
+    "browser",
+    "browser",
+  ),
+  browser_external_evaluate: tool(
+    ["Evaluate", "Evaluating", "Evaluated", "script in a logged-in browser tab"],
+    "browser",
+    "browser",
+  ),
   device_list: tool(["List", "Listing", "Listed", "simulators and emulators"], "device", "device"),
   device_open: tool(
     ["Open", "Opening", "Opened", "a device in the Device panel"],

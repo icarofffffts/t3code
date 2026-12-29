@@ -3,6 +3,10 @@
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import type { BrowserRecordingFrameRate } from "@t3tools/contracts/preview";
 import type {
+  PreviewAutomationBatchInput,
+  PreviewAutomationBatchResult,
+  PreviewAutomationBatchStep,
+  PreviewAutomationBatchStepResult,
   PreviewAutomationClickInput,
   PreviewAutomationConsoleEntry,
   PreviewAutomationDragInput,
@@ -146,12 +150,15 @@ const refsFor = (page: Page) => {
   return state;
 };
 
-const targetLocator = (
-  page: Page,
-  input: { readonly locator?: string | undefined; readonly selector?: string | undefined },
-): Locator | null => {
-  const selector = input.locator ?? input.selector;
-  if (selector === undefined) return null;
+const RESOLVE_FALLBACK_PROBE_MS = 300;
+
+interface LocatorTargetInput {
+  readonly locator?: string | undefined;
+  readonly selector?: string | undefined;
+  readonly fallbacks?: ReadonlyArray<string> | undefined;
+}
+
+const buildSingleLocator = (page: Page, selector: string): Locator => {
   const engines = selector.replace(
     /\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g,
     " ",
@@ -171,6 +178,71 @@ const targetLocator = (
   }
   // Playwright's strict locators reject ambiguous controls rather than acting on row one.
   return page.locator(selector);
+};
+
+const targetLocator = (
+  page: Page,
+  input: { readonly locator?: string | undefined; readonly selector?: string | undefined },
+): Locator | null => {
+  const selector = input.locator ?? input.selector;
+  if (selector === undefined) return null;
+  return buildSingleLocator(page, selector);
+};
+
+const probeCount = async (locator: Locator, timeoutMs: number): Promise<number> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      locator.count().catch(() => 0),
+      new Promise<number>((resolve) => {
+        timer = setTimeout(() => resolve(0), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/**
+ * Resolves a primary locator with optional ordered fallbacks. When no fallbacks are given,
+ * behaves identically to `targetLocator`. When fallbacks are provided, stale aria-refs and
+ * zero-match candidates fall through to the first unique match (`count === 1`), preserving
+ * Playwright strictness.
+ */
+export const resolveResilientLocator = async (
+  page: Page,
+  input: LocatorTargetInput,
+  remainingMs = DEFAULT_TIMEOUT_MS,
+): Promise<{ readonly locator: Locator; readonly matched: string } | null> => {
+  const primary = input.locator ?? input.selector;
+  const fallbacks = input.fallbacks ?? [];
+  if (primary === undefined && fallbacks.length === 0) return null;
+  if (fallbacks.length === 0) {
+    return { locator: buildSingleLocator(page, primary!), matched: primary! };
+  }
+  const candidates = primary === undefined ? [...fallbacks] : [primary, ...fallbacks];
+  let firstValid: { readonly locator: Locator; readonly matched: string } | undefined;
+  let lastError: unknown;
+  const perProbeMs = Math.max(
+    50,
+    Math.min(RESOLVE_FALLBACK_PROBE_MS, Math.floor(remainingMs / Math.max(1, candidates.length))),
+  );
+  for (const candidate of candidates) {
+    let locator: Locator;
+    try {
+      locator = buildSingleLocator(page, candidate);
+    } catch (error) {
+      lastError = error;
+      continue;
+    }
+    firstValid ??= { locator, matched: candidate };
+    const count = await probeCount(locator, perProbeMs);
+    if (count === 1) {
+      return { locator, matched: candidate };
+    }
+  }
+  if (firstValid) return firstValid;
+  throw lastError;
 };
 
 export type PointerReporter = (
@@ -999,7 +1071,8 @@ export const click = async (
   // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const remaining = () => Math.max(1, deadline - Date.now());
-  const locator = targetLocator(page, input);
+  const resolved = await resolveResilientLocator(page, input, remaining());
+  const locator = resolved?.locator ?? null;
   try {
     return await clickTarget(page, locator, input, remaining, pointer);
   } catch (cause) {
@@ -1331,7 +1404,8 @@ export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadline - Date.now());
-  const locator = targetLocator(page, input);
+  const resolved = await resolveResilientLocator(page, input, remaining());
+  const locator = resolved?.locator ?? null;
   const timeout = remaining();
   await using field =
     locator === null
@@ -1445,7 +1519,8 @@ export const hover = async (
 ) => {
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const remaining = () => Math.max(1, deadline - Date.now());
-  const locator = targetLocator(page, input);
+  const resolved = await resolveResilientLocator(page, input, remaining());
+  const locator = resolved?.locator ?? null;
   try {
     await pointer(await targetPoint(page, locator, input, remaining), "move");
     if (locator === null) {
@@ -1464,7 +1539,7 @@ export const select = async (
 ): Promise<PreviewAutomationSelectResult> => {
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const remaining = () => Math.max(1, deadline - Date.now());
-  const locator = targetLocator(page, input)!;
+  const locator = (await resolveResilientLocator(page, input, remaining()))!.locator;
   const options = await locator.evaluate(
     (element) =>
       element.tagName === "SELECT"
@@ -1556,7 +1631,7 @@ export const press = async (
 
 export const scroll = async (page: Page, input: PreviewAutomationScrollInput, timeout: number) => {
   const delta = [input.deltaX ?? 0, input.deltaY ?? 0] as const;
-  const locator = targetLocator(page, input);
+  const locator = (await resolveResilientLocator(page, input, timeout))?.locator ?? null;
   if (locator === null) {
     // Page-side code is passed as source: the server compiles without DOM types.
     await page.evaluate(`scrollBy(${delta[0]}, ${delta[1]})`);
@@ -1705,10 +1780,35 @@ const showsText = async (page: Page, text: string) => {
 
 export const waitFor = async (page: Page, input: PreviewAutomationWaitForInput) => {
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const locator = targetLocator(page, input);
   const { text, urlIncludes } = input;
+  const hasTarget =
+    input.locator !== undefined ||
+    input.selector !== undefined ||
+    (input.fallbacks !== undefined && input.fallbacks.length > 0);
+  const primaryOnly =
+    hasTarget && (input.fallbacks === undefined || input.fallbacks.length === 0)
+      ? targetLocator(page, input)
+      : null;
   const checks: Array<() => Promise<boolean>> = [];
-  if (locator !== null) checks.push(async () => (await locator.count()) > 0);
+  if (primaryOnly !== null) {
+    checks.push(async () => (await primaryOnly.count()) > 0);
+  } else if (hasTarget) {
+    const candidates = [
+      ...(input.locator !== undefined ? [input.locator] : []),
+      ...(input.selector !== undefined ? [input.selector] : []),
+      ...(input.fallbacks ?? []),
+    ];
+    checks.push(async () => {
+      for (const candidate of candidates) {
+        try {
+          if ((await buildSingleLocator(page, candidate).count()) > 0) return true;
+        } catch {
+          continue;
+        }
+      }
+      return false;
+    });
+  }
   if (text !== undefined) {
     checks.push(() => showsText(page, text));
   }
@@ -1736,6 +1836,237 @@ export const waitFor = async (page: Page, input: PreviewAutomationWaitForInput) 
   } finally {
     clearTimeout(timer);
   }
+};
+
+const DEFAULT_BATCH_TIMEOUT_MS = 30_000;
+
+const runBatchStep = async (
+  page: Page,
+  step: PreviewAutomationBatchStep,
+  stepTimeoutMs: number,
+  pointer: PointerReporter,
+): Promise<{
+  readonly matchedLocator?: string;
+  readonly selected?: ReadonlyArray<string>;
+}> => {
+  const target = {
+    ...(step.locator === undefined ? {} : { locator: step.locator }),
+    ...(step.selector === undefined ? {} : { selector: step.selector }),
+    ...(step.fallbacks === undefined ? {} : { fallbacks: step.fallbacks }),
+  };
+  switch (step.action) {
+    case "click": {
+      const resolved =
+        target.locator !== undefined ||
+        target.selector !== undefined ||
+        (target.fallbacks?.length ?? 0) > 0
+          ? await resolveResilientLocator(page, target, stepTimeoutMs)
+          : null;
+      await click(
+        page,
+        {
+          ...(resolved ? { locator: resolved.matched } : target),
+          ...(step.x === undefined ? {} : { x: step.x }),
+          ...(step.y === undefined ? {} : { y: step.y }),
+          ...(step.button === undefined ? {} : { button: step.button }),
+          ...(step.clickCount === undefined ? {} : { clickCount: step.clickCount }),
+          timeoutMs: stepTimeoutMs,
+        },
+        pointer,
+      );
+      return resolved === null ? {} : { matchedLocator: resolved.matched };
+    }
+    case "type": {
+      if (step.text === undefined) {
+        throw new ServerBrowserOperationError({
+          tag: "PreviewAutomationInvalidSelectorError",
+          message: "Batch step 'type' requires text.",
+        });
+      }
+      await type(page, {
+        ...target,
+        text: step.text,
+        ...(step.clear === undefined ? {} : { clear: step.clear }),
+        timeoutMs: stepTimeoutMs,
+      });
+      return {};
+    }
+    case "hover": {
+      await hover(
+        page,
+        {
+          ...target,
+          ...(step.x === undefined ? {} : { x: step.x }),
+          ...(step.y === undefined ? {} : { y: step.y }),
+          timeoutMs: stepTimeoutMs,
+        },
+        pointer,
+      );
+      return {};
+    }
+    case "select": {
+      if (step.values === undefined) {
+        throw new ServerBrowserOperationError({
+          tag: "PreviewAutomationInvalidSelectorError",
+          message: "Batch step 'select' requires values.",
+        });
+      }
+      const result = await select(page, {
+        ...target,
+        values: step.values,
+        timeoutMs: stepTimeoutMs,
+      });
+      return { selected: result.selected };
+    }
+    case "drag": {
+      if (step.source === undefined || step.target === undefined) {
+        throw new ServerBrowserOperationError({
+          tag: "PreviewAutomationInvalidSelectorError",
+          message: "Batch step 'drag' requires source and target.",
+        });
+      }
+      await drag(
+        page,
+        {
+          source: step.source,
+          target: step.target,
+          timeoutMs: stepTimeoutMs,
+        },
+        pointer,
+      );
+      return {};
+    }
+    case "upload": {
+      if (step.paths === undefined) {
+        throw new ServerBrowserOperationError({
+          tag: "PreviewAutomationInvalidSelectorError",
+          message: "Batch step 'upload' requires paths.",
+        });
+      }
+      const uploaded = await setInputFiles(page, {
+        ...target,
+        paths: step.paths,
+        timeoutMs: stepTimeoutMs,
+      });
+      if (!uploaded) {
+        throw new ServerBrowserOperationError({
+          tag: "PreviewAutomationInvalidSelectorError",
+          message: "Batch step 'upload' requires a locator or selector for the file input.",
+        });
+      }
+      return {};
+    }
+    case "press": {
+      if (step.key === undefined) {
+        throw new ServerBrowserOperationError({
+          tag: "PreviewAutomationInvalidSelectorError",
+          message: "Batch step 'press' requires key.",
+        });
+      }
+      await press(
+        page,
+        {
+          key: step.key,
+          ...(step.modifiers === undefined ? {} : { modifiers: step.modifiers }),
+        },
+        stepTimeoutMs,
+      );
+      return {};
+    }
+    case "scroll": {
+      await scroll(
+        page,
+        {
+          ...target,
+          ...(step.deltaX === undefined ? {} : { deltaX: step.deltaX }),
+          ...(step.deltaY === undefined ? {} : { deltaY: step.deltaY }),
+        },
+        stepTimeoutMs,
+      );
+      return {};
+    }
+    case "waitFor": {
+      await waitFor(page, {
+        ...target,
+        ...(step.text === undefined ? {} : { text: step.text }),
+        ...(step.urlIncludes === undefined ? {} : { urlIncludes: step.urlIncludes }),
+        timeoutMs: stepTimeoutMs,
+      });
+      return {};
+    }
+    case "navigate": {
+      if (step.url === undefined) {
+        throw new ServerBrowserOperationError({
+          tag: "PreviewAutomationInvalidSelectorError",
+          message: "Batch step 'navigate' requires url.",
+        });
+      }
+      const waitUntil =
+        step.readiness === "none"
+          ? "commit"
+          : step.readiness === "domContentLoaded"
+            ? "domcontentloaded"
+            : "load";
+      await page.goto(step.url, { waitUntil, timeout: stepTimeoutMs });
+      return {};
+    }
+  }
+};
+
+export const actBatch = async (
+  page: Page,
+  input: Omit<PreviewAutomationBatchInput, "tabId">,
+  pointer: PointerReporter = noPointer,
+): Promise<PreviewAutomationBatchResult> => {
+  const totalTimeoutMs = input.timeoutMs ?? DEFAULT_BATCH_TIMEOUT_MS;
+  const deadline = Date.now() + totalTimeoutMs;
+  const stopOnError = input.stopOnError ?? true;
+  const results: Array<PreviewAutomationBatchStepResult> = [];
+  let completedSteps = 0;
+
+  for (let index = 0; index < input.steps.length; index += 1) {
+    const step = input.steps[index]!;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      results.push({
+        index,
+        action: step.action,
+        ok: false,
+        error: `Batch timed out after ${totalTimeoutMs}ms before step ${index + 1}.`,
+      });
+      break;
+    }
+    const stepTimeoutMs = Math.min(remaining, step.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    try {
+      const outcome = await runBatchStep(page, step, stepTimeoutMs, pointer);
+      completedSteps += 1;
+      results.push({
+        index,
+        action: step.action,
+        ok: true,
+        ...(outcome.matchedLocator === undefined ? {} : { matchedLocator: outcome.matchedLocator }),
+        ...(outcome.selected === undefined ? {} : { selected: outcome.selected }),
+      });
+    } catch (cause) {
+      const opError = toOperationError(cause, stepTimeoutMs);
+      results.push({
+        index,
+        action: step.action,
+        ok: false,
+        error: opError.message,
+      });
+      if (stopOnError || isBrowserControlInterrupted(cause)) break;
+    }
+  }
+
+  const title = await page.title().catch(() => "");
+  return {
+    completedSteps,
+    totalSteps: input.steps.length,
+    url: page.url(),
+    title,
+    results,
+  };
 };
 
 const NET_ERROR_CODES: Readonly<Record<string, number>> = {

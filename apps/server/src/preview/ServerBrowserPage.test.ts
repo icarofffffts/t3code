@@ -790,3 +790,89 @@ describe("recording encoder cursor", () => {
     expect(at(now, "ring")).toBe(80);
   });
 });
+
+describe("resilient locators and batched actions", () => {
+  it("falls through stale aria-ref and zero-match locators to the first unique fallback", async () => {
+    const counts: Record<string, number> = {
+      "#missing": 0,
+      "role=button[name='Save']": 1,
+    };
+    const page = {
+      locator: (selector: string) => ({
+        selector,
+        count: async () => counts[selector] ?? 0,
+      }),
+    } as unknown as Page;
+
+    const resolved = await ServerBrowserPage.resolveResilientLocator(page, {
+      locator: "aria-ref=stale-e99",
+      fallbacks: ["#missing", "role=button[name='Save']"],
+    });
+    expect(resolved?.matched).toBe("role=button[name='Save']");
+  });
+
+  it("executes batched steps sequentially and stops on first error when stopOnError=true", async () => {
+    const events: Array<string> = [];
+    const page = {
+      url: () => "https://app.example.com/dashboard",
+      title: async () => "Dashboard",
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      frames: () => [{}],
+      mainFrame: () => ({}),
+      once: () => {},
+      off: () => {},
+      goto: async (url: string) => {
+        events.push(`goto:${url}`);
+      },
+      keyboard: {
+        press: async (key: string) => {
+          events.push(`press:${key}`);
+        },
+      },
+      evaluate: async (expr: string) => {
+        events.push(`eval:${expr}`);
+      },
+      locator: (selector: string) => ({
+        count: async () => (selector === "#ok" ? 1 : 0),
+        scrollIntoViewIfNeeded: async () => {},
+        boundingBox: async () => ({ x: 10, y: 20, width: 40, height: 20 }),
+        click: async () => {
+          if (selector !== "#ok") throw new Error("not found");
+          events.push(`click:${selector}`);
+        },
+      }),
+    } as unknown as Page;
+
+    const result = await ServerBrowserPage.actBatch(page, {
+      steps: [
+        { action: "navigate", url: "https://app.example.com/dashboard" },
+        { action: "click", locator: "#missing", fallbacks: ["#ok"] },
+        { action: "press", key: "Enter" },
+        { action: "scroll", deltaY: 200 },
+      ],
+    });
+    expect(result.completedSteps).toBe(4);
+    expect(result.totalSteps).toBe(4);
+    expect(result.results.every((step) => step.ok)).toBe(true);
+    expect(result.results[1]?.matchedLocator).toBe("#ok");
+    expect(events).toEqual([
+      "goto:https://app.example.com/dashboard",
+      "click:#ok",
+      "press:Enter",
+      "eval:scrollBy(0, 200)",
+    ]);
+
+    const failing = await ServerBrowserPage.actBatch(page, {
+      stopOnError: true,
+      steps: [
+        { action: "press", key: "Tab" },
+        { action: "type", text: undefined as unknown as string },
+        { action: "press", key: "Escape" },
+      ],
+    });
+    expect(failing.completedSteps).toBe(1);
+    expect(failing.results).toHaveLength(2);
+    expect(failing.results[0]?.ok).toBe(true);
+    expect(failing.results[1]?.ok).toBe(false);
+  });
+});

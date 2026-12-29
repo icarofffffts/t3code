@@ -50,6 +50,7 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as ExternalBrowserCdp from "../preview/ExternalBrowserCdp.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
@@ -119,6 +120,12 @@ import {
   PreviewSnapshotToolkit,
   PreviewStandardToolkit,
 } from "./toolkits/preview/tools.ts";
+import * as ExternalBrowserHandlers from "./toolkits/externalBrowser/handlers.ts";
+import {
+  BrowserExternalSnapshotTool,
+  ExternalBrowserSnapshotToolkit,
+  ExternalBrowserStandardToolkit,
+} from "./toolkits/externalBrowser/tools.ts";
 import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
@@ -860,6 +867,147 @@ const previewSnapshotFailure = Effect.fn("previewSnapshotFailure")(function <E>(
     failureCount: failures.length,
   }).pipe(Effect.as(result));
 });
+
+const registerExternalBrowserSnapshot = Effect.fn("McpHttpServer.registerExternalBrowserSnapshot")(
+  function* () {
+    const server = yield* McpServer.McpServer;
+    const externalBrowser = yield* ExternalBrowserCdp.ExternalBrowserCdp;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const saveServices = yield* Effect.context<
+      ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
+    >();
+    const built = yield* decodeAsAdvertised(ExternalBrowserSnapshotToolkit);
+    const tool = BrowserExternalSnapshotTool;
+    yield* server.addTool({
+      tool: new McpSchema.Tool({
+        name: tool.name,
+        description: Tool.getDescription(tool),
+        inputSchema: advertisedJsonSchema(tool),
+        annotations: {
+          ...Context.getOption(tool.annotations, Tool.Title).pipe(
+            Option.map((title) => ({ title })),
+            Option.getOrUndefined,
+          ),
+          readOnlyHint: Context.get(tool.annotations, Tool.Readonly),
+          destructiveHint: Context.get(tool.annotations, Tool.Destructive),
+          idempotentHint: Context.get(tool.annotations, Tool.Idempotent),
+          openWorldHint: Context.get(tool.annotations, Tool.OpenWorld),
+        },
+      }),
+      annotations: tool.annotations,
+      handle: (payload) =>
+        Effect.withFiber((fiber) => {
+          const invocation = Context.getUnsafe(
+            fiber.context,
+            McpInvocationContext.McpInvocationContext,
+          );
+          return built.handle("browser_external_snapshot", payload).pipe(
+            Stream.unwrap,
+            Stream.run(Sink.last()),
+            Effect.flatMap(Effect.fromOption),
+            Effect.provideService(ExternalBrowserCdp.ExternalBrowserCdp, externalBrowser),
+            Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+            Effect.flatMap(({ encodedResult }) =>
+              Effect.gen(function* () {
+                const snapshot = encodedResult as SnapshotMetadata & {
+                  readonly url: string;
+                  readonly endpoint: string;
+                  readonly targetId: string;
+                  readonly screenshot: {
+                    readonly mimeType?: "image/png";
+                    readonly data?: string;
+                    readonly width: number;
+                    readonly height: number;
+                  };
+                  readonly fullScreenshot?: { readonly data: string };
+                };
+                const { screenshot, fullScreenshot, ...page } = snapshot;
+                const includeImage = payload?.includeImage === true;
+                const needsPixels = payload?.save === true || includeImage;
+                if (needsPixels && (screenshot.mimeType !== "image/png" || !screenshot.data)) {
+                  return yield* new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: "External browser snapshot did not contain requested PNG pixels.",
+                  });
+                }
+                const png =
+                  needsPixels && screenshot.data
+                    ? new Uint8Array(Buffer.from(screenshot.data, "base64"))
+                    : undefined;
+                const screenshotPath =
+                  payload?.save === true && png
+                    ? yield* saveScreenshot(
+                        snapshot.url,
+                        fullScreenshot
+                          ? new Uint8Array(Buffer.from(fullScreenshot.data, "base64"))
+                          : png,
+                      )
+                    : undefined;
+                if (screenshotPath !== undefined && !includeImage) {
+                  const saved = {
+                    endpoint: snapshot.endpoint,
+                    targetId: snapshot.targetId,
+                    url: cutText(snapshot.url, MAX_SNAPSHOT_IDENTIFIER_CHARS),
+                    screenshotPath,
+                  };
+                  return new McpSchema.CallToolResult({
+                    isError: false,
+                    structuredContent: saved,
+                    content: [{ type: "text", text: encodeJsonText(saved) }],
+                  });
+                }
+                const metadata = {
+                  ...page,
+                  screenshot: {
+                    mimeType: "image/png" as const,
+                    width: screenshot.width,
+                    height: screenshot.height,
+                  },
+                  ...(screenshotPath === undefined ? {} : { screenshotPath }),
+                };
+                const bounded = boundSnapshotMetadata(metadata);
+                return new McpSchema.CallToolResult({
+                  isError: false,
+                  structuredContent:
+                    bounded.omitted.length === 0
+                      ? bounded.value
+                      : { ...bounded.value, omitted: bounded.omitted },
+                  content: [
+                    {
+                      type: "text",
+                      text: encodeJsonText({
+                        endpoint: snapshot.endpoint,
+                        targetId: snapshot.targetId,
+                        url: cutText(snapshot.url, MAX_SNAPSHOT_IDENTIFIER_CHARS),
+                      }),
+                    },
+                    { type: "text", text: bounded.text },
+                    ...(bounded.omitted.length === 0
+                      ? []
+                      : [
+                          {
+                            type: "text" as const,
+                            text: `Snapshot text was bounded. Omitted: ${bounded.omitted.join("; ")}.`,
+                          },
+                        ]),
+                    ...(includeImage && png
+                      ? [{ type: "image" as const, data: png, mimeType: "image/png" as const }]
+                      : []),
+                  ],
+                });
+              }),
+            ),
+            Effect.provide(saveServices),
+            Effect.matchCauseEffect({
+              onFailure: previewSnapshotFailure,
+              onSuccess: Effect.succeed,
+            }),
+          );
+        }),
+    });
+  },
+);
 
 const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot")(function* () {
   const server = yield* McpServer.McpServer;
@@ -1697,6 +1845,21 @@ export const layerPreviewToolkit = Layer.mergeAll(
   layerPreviewSnapshotRegistration,
 );
 
+const layerExternalBrowserStandardToolkitRegistration = servedToolkitRegistration(
+  ExternalBrowserStandardToolkit,
+  ExternalBrowserHandlers.layerStandard,
+);
+
+const layerExternalBrowserSnapshotRegistration = imageToolRegistration(
+  registerExternalBrowserSnapshot(),
+  ExternalBrowserHandlers.layerSnapshot,
+);
+
+export const layerExternalBrowserToolkit = Layer.mergeAll(
+  layerExternalBrowserStandardToolkitRegistration,
+  layerExternalBrowserSnapshotRegistration,
+);
+
 export const layerOrchestratorToolkit = servedToolkitRegistration(
   OrchestratorToolkit,
   OrchestratorHandlers.layer,
@@ -1813,6 +1976,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
+  layerExternalBrowserToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
   layerWorkflowToolkit,

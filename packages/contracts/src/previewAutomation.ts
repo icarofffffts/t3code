@@ -51,6 +51,7 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
   "hover",
   "select",
   "drag",
+  "actBatch",
 ] as const;
 export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_SERVER_OPERATIONS);
 export type PreviewAutomationOperation = typeof PreviewAutomationOperation.Type;
@@ -295,11 +296,18 @@ export type PreviewAutomationSetColorSchemeResult =
 
 const Locator = TrimmedNonEmptyString;
 const LegacySelector = TrimmedNonEmptyString;
+const FallbackLocators = Schema.optional(
+  Schema.Array(Locator).check(Schema.isMaxLength(8)).annotate({
+    description:
+      "Ordered fallback locators tried if the primary locator does not match (e.g. role=button[name='Save'], text=Save, #save-btn).",
+  }),
+);
 
 const PointerTargetFields = {
   ...PreviewAutomationTabTargetFields,
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
+  fallbacks: FallbackLocators,
   x: Schema.optional(Schema.Finite),
   y: Schema.optional(Schema.Finite),
   timeoutMs: OptionalTimeoutMs,
@@ -345,6 +353,7 @@ export const PreviewAutomationSelectInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
+  fallbacks: FallbackLocators,
   values: Schema.Array(Schema.String).check(Schema.isMaxLength(100)).annotate({
     description: "Empty clears it.",
   }),
@@ -395,6 +404,7 @@ export const PreviewAutomationTypeInput = Schema.Struct({
   text: Schema.String,
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
+  fallbacks: FallbackLocators,
   clear: Schema.optional(
     Schema.Boolean.annotate({
       description: "Clear the input first. Default false.",
@@ -426,6 +436,7 @@ export const PreviewAutomationScrollInput = Schema.Struct({
   deltaY: Schema.optional(Schema.Finite),
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
+  fallbacks: FallbackLocators,
 }).check(
   Schema.makeFilter((input) => {
     if (input.selector !== undefined && input.locator !== undefined) {
@@ -464,6 +475,7 @@ export const PreviewAutomationActInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
   locator: Schema.optional(Locator),
   selector: Schema.optional(LegacySelector),
+  fallbacks: FallbackLocators,
   x: Schema.optional(Schema.Finite),
   y: Schema.optional(Schema.Finite),
   button: Schema.optional(Schema.Literals(["left", "right", "middle"])),
@@ -482,6 +494,80 @@ export const PreviewAutomationActInput = Schema.Struct({
 });
 export type PreviewAutomationActInput = typeof PreviewAutomationActInput.Type;
 
+export const PreviewAutomationBatchStep = Schema.Struct({
+  action: Schema.Literals([
+    "click",
+    "type",
+    "hover",
+    "select",
+    "drag",
+    "upload",
+    "press",
+    "scroll",
+    "waitFor",
+    "navigate",
+  ]),
+  locator: Schema.optional(Locator),
+  selector: Schema.optional(LegacySelector),
+  fallbacks: FallbackLocators,
+  x: Schema.optional(Schema.Finite),
+  y: Schema.optional(Schema.Finite),
+  button: Schema.optional(Schema.Literals(["left", "right", "middle"])),
+  clickCount: Schema.optional(Schema.Int),
+  text: Schema.optional(Schema.String),
+  clear: Schema.optional(Schema.Boolean),
+  values: Schema.optional(Schema.Array(Schema.String)),
+  source: Schema.optional(Locator),
+  target: Schema.optional(Locator),
+  paths: Schema.optional(Schema.Array(Schema.String)),
+  key: Schema.optional(Schema.String),
+  modifiers: PreviewAutomationPressInput.fields.modifiers,
+  deltaX: Schema.optional(Schema.Finite),
+  deltaY: Schema.optional(Schema.Finite),
+  url: Schema.optional(BoundedUrl),
+  urlIncludes: Schema.optional(TrimmedNonEmptyString),
+  readiness: Schema.optional(Schema.Literals(["load", "domContentLoaded", "none"])),
+  timeoutMs: OptionalTimeoutMs,
+});
+export type PreviewAutomationBatchStep = typeof PreviewAutomationBatchStep.Type;
+
+export const PreviewAutomationBatchInput = Schema.Struct({
+  ...PreviewAutomationTabTargetFields,
+  steps: Schema.Array(PreviewAutomationBatchStep)
+    .check(Schema.isMinLength(1), Schema.isMaxLength(20))
+    .annotate({
+      description: "Ordered steps to execute sequentially in one round-trip (max 20).",
+    }),
+  stopOnError: Schema.optional(Schema.Boolean).annotate({
+    description: "Stop executing remaining steps after the first error. Default true.",
+  }),
+  timeoutMs: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(120_000)),
+  ).annotate({
+    description: "Total deadline in milliseconds for the whole batch. Default 30000.",
+  }),
+});
+export type PreviewAutomationBatchInput = typeof PreviewAutomationBatchInput.Type;
+
+export const PreviewAutomationBatchStepResult = Schema.Struct({
+  index: Schema.Int,
+  action: PreviewAutomationBatchStep.fields.action,
+  ok: Schema.Boolean,
+  matchedLocator: Schema.optional(Schema.String),
+  selected: Schema.optional(Schema.Array(Schema.String)),
+  error: Schema.optional(Schema.String),
+});
+export type PreviewAutomationBatchStepResult = typeof PreviewAutomationBatchStepResult.Type;
+
+export const PreviewAutomationBatchResult = Schema.Struct({
+  completedSteps: Schema.Int,
+  totalSteps: Schema.Int,
+  url: Schema.String,
+  title: Schema.String,
+  results: Schema.Array(PreviewAutomationBatchStepResult),
+});
+export type PreviewAutomationBatchResult = typeof PreviewAutomationBatchResult.Type;
+
 export const PreviewAutomationEvaluateInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
   expression: TrimmedNonEmptyString.check(Schema.isMaxLength(64_000)),
@@ -493,6 +579,7 @@ export const PreviewAutomationWaitForInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
+  fallbacks: FallbackLocators,
   text: Schema.optional(NonBlankString).annotate({
     description: "Case counts.",
   }),

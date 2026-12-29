@@ -33,6 +33,7 @@ import {
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
   SERVER_BROWSER_AUTOMATION_CLIENT_ID,
   type PreviewAutomationActionEvent,
+  type PreviewAutomationBatchInput,
   type PreviewAutomationClickInput,
   type PreviewAutomationDialogInput,
   type PreviewAutomationConsoleEntry,
@@ -3518,6 +3519,14 @@ const make = Effect.gen(function* () {
       case "drag":
         return recordAction(tab, "drag", () =>
           ServerBrowserPage.drag(tab.page, input as PreviewAutomationDragInput, pointerFor(tab)),
+        );
+      case "actBatch":
+        return recordAction(tab, "actBatch", () =>
+          ServerBrowserPage.actBatch(
+            tab.page,
+            input as PreviewAutomationBatchInput,
+            pointerFor(tab),
+          ),
         );
       case "upload":
         return recordAction(tab, "upload", () =>

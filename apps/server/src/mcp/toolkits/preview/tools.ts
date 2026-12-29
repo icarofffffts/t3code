@@ -2,6 +2,8 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   BrowserNavigationTarget,
   PreviewAutomationActInput,
+  PreviewAutomationBatchInput,
+  PreviewAutomationBatchResult,
   PreviewAutomationDialogInput,
   PreviewAutomationError,
   PreviewAutomationEvaluateInput,
@@ -181,6 +183,17 @@ const PreviewActTool = browserTool(
   }).annotate(Tool.Title, "Act in preview page"),
 );
 
+const PreviewActBatchTool = browserTool(
+  Tool.make("preview_act_batch", {
+    description:
+      "Execute up to 20 ordered browser actions (click, type, hover, select, drag, upload, press, scroll, waitFor, navigate) in a single round-trip on the chosen tab. Supports `fallbacks` locators per step so dynamic pages stay resilient.",
+    parameters: PreviewAutomationBatchInput,
+    success: Schema.Struct({ ...PreviewAutomationBatchResult.fields, ...presentationFields }),
+    failure: PreviewToolFailure,
+    dependencies,
+  }).annotate(Tool.Title, "Run batched preview actions"),
+);
+
 /** Wrap non-objects: MCP requires object structuredContent, and Claude Code rejects invalid results entirely. */
 export const PreviewEvaluateResult = Schema.Struct({
   ...presentationFields,
@@ -245,6 +258,7 @@ export const PreviewToolkit = Toolkit.make(
   PreviewSetAppearanceTool,
   PreviewSnapshotTool,
   PreviewActTool,
+  PreviewActBatchTool,
   PreviewEvaluateTool,
   PreviewWaitForTool,
   PreviewRecordingStartTool,
@@ -259,6 +273,7 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewResizeTool,
   PreviewSetAppearanceTool,
   PreviewActTool,
+  PreviewActBatchTool,
   PreviewEvaluateTool,
   PreviewWaitForTool,
   PreviewRecordingStartTool,

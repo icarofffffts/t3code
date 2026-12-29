@@ -12,6 +12,7 @@ import {
   PreviewAutomationRecordingDesktopUpdateRequiredError,
   PreviewAutomationRecordingArtifact,
   PreviewAutomationActInputs,
+  type PreviewAutomationBatchResult,
   type PreviewAutomationOperation,
   type PreviewAutomationOpenInput,
   type PreviewAutomationRecordingStatus,
@@ -260,6 +261,9 @@ const handlers = {
         ),
       ),
     ),
+  ),
+  preview_act_batch: McpToolAccess.actsAsCaller((input) =>
+    invokeTargeted<PreviewAutomationBatchResult>("actBatch", input, input.timeoutMs),
   ),
   preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, ...input }) =>
     invoke<unknown>("evaluate", input, undefined, tabId).pipe(
