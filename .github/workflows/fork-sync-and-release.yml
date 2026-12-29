@@ -76,9 +76,10 @@ jobs:
         id: version
         shell: bash
         run: |
-          BASE_VERSION=$(node -p "require('./apps/desktop/package.json').version")
+          BASE_VERSION=$(node -e "const [maj, min, pat] = require('./apps/desktop/package.json').version.split('.').map(Number); console.log(\`\${maj}.\${min}.\${pat + 1}\`);")
           DATE_STAMP=$(date -u +%Y%m%d)
-          echo "version=${BASE_VERSION}-nightly.${DATE_STAMP}.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          BUILD_NUM=$((100000 + ${{ github.run_number }}))
+          echo "version=${BASE_VERSION}-nightly.${DATE_STAMP}.${BUILD_NUM}" >> "$GITHUB_OUTPUT"
 
   release-windows:
     needs: sync
@@ -127,6 +128,7 @@ jobs:
         env:
           BUILD_VERSION: ${{ needs.sync.outputs.version }}
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          T3CODE_DESKTOP_SKIP_SERVER_COMPILE_CACHE: "true"
         run: |
           set -euo pipefail
           node scripts/build-desktop-artifact.ts \
@@ -145,16 +147,16 @@ jobs:
           SYNCED_COMMITS: ${{ needs.sync.outputs.synced_commits }}
         run: |
           set -euo pipefail
+          ls -la release/
           TAG="v${BUILD_VERSION}"
           ASSETS=()
-          for f in release/T3-Code-*-x64.exe release/*.blockmap release/nightly.yml; do
+          for f in release/T3-Code-*-x64.exe release/*.blockmap release/nightly.yml release/latest.yml; do
             if [ -f "$f" ]; then
               ASSETS+=("$f")
             fi
           done
           if [ "${#ASSETS[@]}" -eq 0 ]; then
             echo "::error::No release assets found in release/."
-            ls -la release/ || true
             exit 1
           fi
           gh release create "$TAG" "${ASSETS[@]}" \
