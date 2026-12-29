@@ -151,6 +151,8 @@ import {
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import * as ArtifactHandlers from "./toolkits/artifacts/handlers.ts";
 import { ArtifactToolkit } from "./toolkits/artifacts/tools.ts";
+import * as HermesImportHandlers from "./toolkits/hermesImport/handlers.ts";
+import { HermesImportToolkit } from "./toolkits/hermesImport/tools.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
@@ -2078,6 +2080,11 @@ export const layerArtifactToolkit = servedToolkitRegistration(
   ArtifactHandlers.layer,
 );
 
+export const layerHermesImportToolkit = servedToolkitRegistration(
+  HermesImportToolkit,
+  HermesImportHandlers.layer,
+);
+
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`
  * around `callTool` as the auth middleware does for each /mcp request.
@@ -2127,6 +2134,7 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerComputerUseToolkit,
   layerArtifactToolkit,
+  layerHermesImportToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
 );

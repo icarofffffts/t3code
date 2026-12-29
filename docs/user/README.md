@@ -71,6 +71,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 - [Windows Desktop Computer Use](./computer-use.md) — Native Win32 input, Windows UI Automation tree, DPI-aware screenshots with WinRT OCR, batched actions, and safety kill-switch.
 - [Visual replies and MCP apps](./html-renders.md) — Inline HTML charts/diagrams/mockups and interactive MCP Apps.
 - [Universal artifacts & automatic site links](./artifacts.md) — Versioned local artifacts for any AI provider, sandboxed viewer/raw/embed URLs, and optional automatic site webhook publishing.
+- [Importing Nous Hermes agents & conversations](./hermes-import.md) — Auto-discover and import Hermes Desktop/CLI projects, multi-agent `SOUL.md`/memory/skill chains, and parent→child conversation trees into T3 Code.
 - [SnapShots](./snap-shot.md) — Desktop window capture with accessibility text attached to drafts.
 - [Voice input](./voice-input.md) — On-device, environment, and cloud speech-to-text dictation and transcript cleanup.
 - [Prompt links](./prompt-links.md) — Shareable prefilled draft links and thread links.
